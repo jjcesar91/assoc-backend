@@ -100,6 +100,13 @@ function formulaAbbonamento(prodotto, listinoId) {
     return formula ? { formula } : { error: `La tariffa scelta per "${prodotto.description}" non è più disponibile` };
 }
 
+// Il negozio dell'area soci è per le persone fisiche: i soci di tipo associazione
+// non vedono il catalogo e non possono ordinare. Se l'anagrafica non è leggibile
+// (users giù) non si blocca: il socio resta identificato dal token.
+function isSocioAssociazione(socio) {
+    return socio?.tipo_socio === 'associazione';
+}
+
 function nominativoSocio(socio) {
     if (!socio) return '';
     if (socio.tipo_socio === 'associazione') return socio.ragione_sociale || '';
@@ -114,9 +121,12 @@ const SocioOrdineController = {
         if (!ctx) return res.status(403).json({ error: 'Accesso riservato ai soci' });
         try {
             const authHeader = req.headers['authorization'];
-            const prodotti = await fetchCatalogoOnline(ctx.societaId, authHeader);
+            const [prodotti, socio] = await Promise.all([
+                fetchCatalogoOnline(ctx.societaId, authHeader),
+                fetchSocio(ctx.socioId, authHeader),
+            ]);
+            if (isSocioAssociazione(socio)) return res.json([]);
             if (prodotti.some(p => p.type === 'quota_associativa')) {
-                const socio = await fetchSocio(ctx.socioId, authHeader);
                 if (await quotaGiaPagata(ctx, socio, authHeader)) {
                     return res.json(prodotti.filter(p => p.type !== 'quota_associativa'));
                 }
@@ -198,6 +208,11 @@ const SocioOrdineController = {
         }
 
         try {
+            const socio = await fetchSocio(ctx.socioId, req.headers['authorization']);
+            if (isSocioAssociazione(socio)) {
+                return res.status(403).json({ error: 'Il negozio online non è disponibile per i soci di tipo associazione', code: 'NEGOZIO_NON_DISPONIBILE' });
+            }
+
             const conto = await Conto.findByPk(conto_id);
             if (!conto
                 || String(conto.societa_id) !== String(ctx.societaId)
@@ -252,8 +267,6 @@ const SocioOrdineController = {
                 });
                 quoteParts.push(`${nome} (x${qty}) €${formatEuro(importoRiga)}`);
             }
-
-            const socio = await fetchSocio(ctx.socioId, req.headers['authorization']);
 
             const quote = paymentItems.filter(i => i.quote_types === 'quota_associativa');
             if (quote.length > 1 || quote.some(i => i.qty > 1)) {

@@ -12,6 +12,7 @@ const SocioOrdineController = require('../controllers/SocioOrdineController');
 const RicevutaTelematicaController = require('../controllers/RicevutaTelematicaController');
 const ProrogaScadenzaController = require('../controllers/ProrogaScadenzaController');
 const authenticateToken = require('../middleware/auth');
+const socioGuard = require('../middleware/socioGuard');
 const requireInternal = require('../middleware/requireInternal');
 
 router.get('/health', (req, res) => {
@@ -76,6 +77,8 @@ router.get('/public/proforma-telematica/verifica', RicevutaTelematicaController.
 router.post('/public/proforma-telematica', RicevutaTelematicaController.create);
 
 router.use(authenticateToken);
+// Ruolo socio: solo /socio/* e i propri pagamenti
+router.use(socioGuard);
 
 // Generazione token (autenticata) — chiamata all'invio della comunicazione proforma
 router.post('/ricevuta-tokens', RicevutaController.createToken);

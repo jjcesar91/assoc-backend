@@ -12,6 +12,7 @@ const emailTemplateController = require('../controllers/emailTemplateController'
 const emailTemplateRoutes = require('./emailTemplateRoutes');
 const ticketRoutes = require('./ticketRoutes');
 const authenticateToken = require('../middleware/auth');
+const socioGuard = require('../middleware/socioGuard');
 const requireInternal = require('../middleware/requireInternal');
 const InternalController = require('../controllers/internalController');
 const societaController = require('../controllers/societaController');
@@ -44,6 +45,8 @@ router.get('/public/registrazione/sessione', registrazioneController.sessione);
 router.post('/public/registrazione', registrazioneController.registra);
 
 router.use(authenticateToken);
+// Ruolo socio: solo le rotte dell'Area Soci, sui propri dati
+router.use(socioGuard);
 router.use('/soci', socioRoutes);
 router.use('/societa', societaRoutes);
 router.use('/automazioni', automazioneRoutes);

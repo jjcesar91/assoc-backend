@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const productRoutes = require('./productRoutes');
 const authenticateToken = require('../middleware/auth');
+const socioGuard = require('../middleware/socioGuard');
 const productController = require('../controllers/productController');
 
 router.get('/health', (req, res) => {
@@ -13,6 +14,8 @@ router.get('/health', (req, res) => {
 router.get('/public/:id', productController.getPublicProduct);
 
 router.use(authenticateToken);
+// Ruolo socio: sola lettura dei prodotti delle proprie società
+router.use(socioGuard);
 router.use('/', productRoutes);
 
 module.exports = router;
