@@ -640,22 +640,32 @@ exports.getNextNumero = async (req, res) => {
             societa_id, tipoEffettivo, annoStartStr, annoEndStr
         );
 
-        // Data dell'ultimo ordine dell'anno selezionato: usata dal frontend come
-        // limite inferiore selezionabile per la data documento. annoEndStr è
-        // esclusivo (inizio del periodo successivo). Le ricevute annullate
-        // (stato_pagamento che inizia con '3.') vengono ignorate, così che se
-        // l'ultima ricevuta dell'anno risulta annullata si consideri quella
-        // valida precedente.
+        // Data dell'ultima ricevuta emessa nell'anno selezionato: usata dal frontend
+        // come limite inferiore selezionabile per la data documento, per non
+        // spezzare la cronologia della numerazione progressiva. Contano solo le
+        // ricevute numerate: operazioni di Prima Nota, pagamenti senza ricevuta e
+        // proforma non hanno numero e non devono spostare il limite. Le ricevute
+        // annullate (stato_pagamento che inizia con '3.') vengono ignorate, così
+        // che si consideri la precedente valida. annoEndStr è esclusivo.
+        const dataDocumento = Payment.sequelize.fn(
+            'COALESCE', Payment.sequelize.col('data_ricevuta'), Payment.sequelize.col('data_pagamento')
+        );
         const lastPayment = await Payment.findOne({
             where: {
-                societa_id,
-                data_pagamento: { [Op.gte]: annoStartStr, [Op.lt]: annoEndStr },
-                stato_pagamento: { [Op.notLike]: '3.%' },
+                [Op.and]: [
+                    { societa_id },
+                    { numero_ricevuta: { [Op.and]: [{ [Op.not]: null }, { [Op.ne]: '' }] } },
+                    { [Op.or]: [{ tipo_documento: null }, { tipo_documento: { [Op.ne]: 'proforma' } }] },
+                    { [Op.or]: [{ stato_pagamento: null }, { stato_pagamento: { [Op.notLike]: '3.%' } }] },
+                    Payment.sequelize.where(dataDocumento, { [Op.gte]: annoStartStr }),
+                    Payment.sequelize.where(dataDocumento, { [Op.lt]: annoEndStr }),
+                ],
             },
-            order: [['data_pagamento', 'DESC']],
-            attributes: ['data_pagamento'],
+            order: [[dataDocumento, 'DESC']],
+            attributes: [[dataDocumento, 'data_documento']],
+            raw: true,
         });
-        const lastPaymentDate = lastPayment?.data_pagamento || null;
+        const lastPaymentDate = lastPayment?.data_documento || null;
 
         const nextNumero = lastProgressivo + 1;
         const formatted = formatNumeroRicevuta(nextNumero, tipoEffettivo, dataInizio, annoStartStr);
