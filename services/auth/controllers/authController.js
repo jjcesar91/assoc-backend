@@ -142,8 +142,14 @@ exports.login = async (req, res) => {
         }
 
         // Separiamo i due mondi: Area Soci (role 'socio') e gestionale (altri ruoli).
-        const socioRows = matched.filter(u => isSocioRole(u.role));
         let gestRows = matched.filter(u => !isSocioRole(u.role));
+        // Associazione socia di un'altra società con un proprio accesso al gestionale:
+        // la password del gestionale apre anche l'Area Soci della stessa email, anche
+        // se la password socio (generata dalla società madre) è diversa. Non vale il
+        // contrario: la password socio, nota alla società madre, apre solo l'Area Soci.
+        const socioRows = gestRows.length
+            ? candidates.filter(u => isSocioRole(u.role) && u.attivo !== false)
+            : matched.filter(u => isSocioRole(u.role));
 
         // Gestionale: solo le società con licenza attiva (i superuser non hanno società).
         if (gestRows.some(u => u.societaId != null)) {
