@@ -143,7 +143,8 @@ class SocietaController {
                 ricevuta_telematica_modulo_id,   // Modulo attivo per la Ricevuta Telematica
                 ricevuta_telematica_prodotto_id, // Prodotto usato per generare la proforma automatica
                 ricevuta_telematica_conto_id,    // Conto usato per confermare in blocco le proforme
-                area_soci_colore, area_soci_testo // Aspetto della scheda nella scelta associazione (Area Soci)
+                area_soci_colore, area_soci_testo, // Aspetto della scheda nella scelta associazione (Area Soci)
+                area_soci_icona, area_soci_mostra_luogo
             } = req.body;
 
             const updatePayload = {
@@ -185,6 +186,17 @@ class SocietaController {
                     return res.status(400).json({ error: 'Il testo può avere al massimo 80 caratteri.' });
                 }
                 updatePayload.area_soci_testo = testo || null;
+            }
+            if (area_soci_icona !== undefined) {
+                const icona = area_soci_icona ? String(area_soci_icona).trim() : null;
+                if (icona && !/^[a-z0-9_]{1,40}$/.test(icona)) {
+                    await transaction.rollback();
+                    return res.status(400).json({ error: 'Icona non valida.' });
+                }
+                updatePayload.area_soci_icona = icona;
+            }
+            if (area_soci_mostra_luogo !== undefined) {
+                updatePayload.area_soci_mostra_luogo = area_soci_mostra_luogo !== false && area_soci_mostra_luogo !== 'false';
             }
 
             // gestore_ets_point è visibile e modificabile solo da un superuser:

@@ -157,6 +157,17 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.STRING(80),
       allowNull: true
     },
+    // Icona Material Symbols (id, es. 'sports_soccer') al posto delle iniziali; null = iniziali
+    area_soci_icona: {
+      type: DataTypes.STRING(40),
+      allowNull: true
+    },
+    // Mostra il comune sotto il nome nella scheda
+    area_soci_mostra_luogo: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: true
+    },
     tipo_associazione: {
       type: DataTypes.STRING,
       allowNull: false,
