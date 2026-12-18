@@ -142,7 +142,8 @@ class SocietaController {
                 com_pagamento_stato, com_pagamento_oggetto, com_pagamento_testo, com_pagamento_ccn,
                 ricevuta_telematica_modulo_id,   // Modulo attivo per la Ricevuta Telematica
                 ricevuta_telematica_prodotto_id, // Prodotto usato per generare la proforma automatica
-                ricevuta_telematica_conto_id     // Conto usato per confermare in blocco le proforme
+                ricevuta_telematica_conto_id,    // Conto usato per confermare in blocco le proforme
+                area_soci_colore, area_soci_testo // Aspetto della scheda nella scelta associazione (Area Soci)
             } = req.body;
 
             const updatePayload = {
@@ -166,6 +167,24 @@ class SocietaController {
             }
             if (ricevuta_telematica_conto_id !== undefined) {
                 updatePayload.ricevuta_telematica_conto_id = ricevuta_telematica_conto_id;
+            }
+
+            // Aspetto Area Soci: stringa vuota = torna al default (null)
+            if (area_soci_colore !== undefined) {
+                const colore = area_soci_colore ? String(area_soci_colore).trim().toLowerCase() : null;
+                if (colore && !/^#[0-9a-f]{6}$/.test(colore)) {
+                    await transaction.rollback();
+                    return res.status(400).json({ error: 'Colore non valido: usa il formato #rrggbb.' });
+                }
+                updatePayload.area_soci_colore = colore;
+            }
+            if (area_soci_testo !== undefined) {
+                const testo = area_soci_testo ? String(area_soci_testo).trim() : '';
+                if (testo.length > 80) {
+                    await transaction.rollback();
+                    return res.status(400).json({ error: 'Il testo può avere al massimo 80 caratteri.' });
+                }
+                updatePayload.area_soci_testo = testo || null;
             }
 
             // gestore_ets_point è visibile e modificabile solo da un superuser:

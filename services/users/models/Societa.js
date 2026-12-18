@@ -147,6 +147,16 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.DATE,
       allowNull: true
     },
+    // Aspetto della scheda della società nella scelta associazione dell'Area Soci
+    // (Configurazione → Aspetto). null = default: nome della società, colori standard.
+    area_soci_colore: {
+      type: DataTypes.STRING(7), // #rrggbb
+      allowNull: true
+    },
+    area_soci_testo: {
+      type: DataTypes.STRING(80),
+      allowNull: true
+    },
     tipo_associazione: {
       type: DataTypes.STRING,
       allowNull: false,
