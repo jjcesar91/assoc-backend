@@ -1,4 +1,5 @@
 const { Payment, PaymentModifica, sequelize } = require('../models');
+const { normalizzaNome, indicizzaSoci, controllaNuovaRicevuta } = require('../utils/importRicevute');
 const { diffRicevuta, registraEvento, registraModifica, riferimento, euro, dataIt, rispostaStoricoNonScritto } = require('../utils/storicoRicevuta');
 
 // Esegue `fn(t)` in una transazione: se lo storico (ricevuta/socio) non si scrive
@@ -803,79 +804,193 @@ exports.annulla = async (req, res) => {
     }
 };
 
-// ── Import voci ricevuta ────────────────────────────────────────────────────
-// Aggiorna i payment_items di pagamenti esistenti in base al numero ricevuta.
-// Body: { societa_id, items: [{ numero_ricevuta, rows: [{quota, importo, product_id, quote_types, valido}] }] }
+// ── Import ricevute da file ─────────────────────────────────────────────────
+// Per ogni numero ricevuta del file: se esiste ne sostituisce le voci; se non esiste
+// la salta oppure, con crea_mancanti, la crea (pagamento con ricevuta).
+// Body: {
+//   societa_id,
+//   items: [{ numero_ricevuta, rows: [{ quota, importo, product_id, quote_types, valido, data, intestatario }] }],
+//   crea_mancanti,                           // default false
+//   modalita_pagamento, conto_destinazione,  // per le ricevute create (obbligatori, tranne in anteprima)
+//   anteprima,                               // true = stessi controlli, nessuna scrittura
+// }
+// Risposta: { created, updated, notFound, errors, esiti: [{ numero_ricevuta, esito, socio?, avviso?, errore? }] }
+// con esito 'creata' | 'aggiornata' | 'non_trovata' | 'errore'.
 exports.importVoci = async (req, res) => {
     try {
-        const { societa_id, items } = req.body;
+        const { societa_id, items, modalita_pagamento, conto_destinazione } = req.body;
+        const creaMancanti = req.body.crea_mancanti === true;
+        const anteprima = req.body.anteprima === true;
         if (!societa_id || !Array.isArray(items) || items.length === 0) {
             return res.status(400).json({ error: 'societa_id e items sono obbligatori' });
         }
+        if (creaMancanti && !anteprima && (!modalita_pagamento || !conto_destinazione)) {
+            return res.status(400).json({ error: 'Scegli modalità di pagamento e conto per le ricevute da creare.' });
+        }
 
-        const results = { updated: [], notFound: [], errors: [] };
+        // Servono solo per creare: se non si leggono ci si ferma, per non assegnare
+        // numeri nel formato sbagliato o perdere il collegamento ai soci.
+        let societaTipo = null;
+        let soci = null;
+        if (creaMancanti) {
+            societaTipo = await fetchSocietaTipo(societa_id, req.headers['authorization']);
+            const usersUrl = process.env.USERS_SERVICE_URL || 'http://users_ms:3000';
+            const headers = req.headers['authorization'] ? { 'Authorization': req.headers['authorization'] } : {};
+            const sociRes = await fetch(`${usersUrl}/api/soci?societa_id=${encodeURIComponent(societa_id)}`, { headers }).catch(() => null);
+            const elenco = sociRes?.ok ? await sociRes.json() : null;
+            if (!societaTipo.tipo || !Array.isArray(elenco)) {
+                return res.status(502).json({ error: 'Impossibile leggere i dati della società o dei soci: nessuna ricevuta importata. Riprova.' });
+            }
+            soci = indicizzaSoci(elenco);
+        }
+
+        const results = { created: [], updated: [], notFound: [], errors: [], esiti: [] };
+        const errore = (numero_ricevuta, error) => {
+            results.errors.push({ numero_ricevuta, error });
+            results.esiti.push({ numero_ricevuta, esito: 'errore', errore: error });
+        };
+        // Quote associative che questa stessa anteprima creerebbe (non ancora nel DB)
+        const quoteInAnteprima = new Map();
 
         for (const item of items) {
             const { numero_ricevuta, rows } = item;
             if (!numero_ricevuta || !Array.isArray(rows) || rows.length === 0) continue;
 
             try {
-                const payment = await Payment.findOne({
-                    where: { societa_id, numero_ricevuta },
-                });
-
-                if (!payment) {
-                    results.notFound.push(numero_ricevuta);
-                    continue;
-                }
-
                 // Filtra solo le righe valide (VALIDO=1)
-                const validRows = rows.filter(r => {
-                    const v = r.valido;
-                    return v !== false && v !== 0 && v !== '0' && v !== 0;
-                });
+                const validRows = rows.filter(r => r.valido !== false && r.valido !== 0 && r.valido !== '0');
                 if (validRows.length === 0) {
-                    results.notFound.push(numero_ricevuta);
+                    errore(numero_ricevuta, 'nessuna riga valida (VALIDO deve essere 1)');
+                    continue;
+                }
+                if (validRows.some(r => r.importo == null || r.importo === '' || !Number.isFinite(Number(r.importo)))) {
+                    errore(numero_ricevuta, 'importo mancante o non valido');
                     continue;
                 }
 
-                const paymentItems = validRows.map(r => ({
-                    importo: parseFloat(r.importo) || 0,
-                    product_id: r.product_id || null,
-                    quote_types: r.quote_types || null,
-                }));
+                const totale = Math.round(validRows.reduce((sum, r) => sum + Number(r.importo), 0) * 100) / 100;
+                const allTypes = [...new Set(validRows.map(r => r.quote_types).filter(Boolean))].join(',');
 
-                const totalImporto = paymentItems.reduce((sum, pi) => sum + pi.importo, 0);
-                const quoteStr = validRows.map(r => r.quota).join(', ');
-                const allTypes = [...new Set(paymentItems.map(pi => pi.quote_types).filter(Boolean))].join(',');
+                const payment = await Payment.findOne({ where: { societa_id, numero_ricevuta } });
 
-                const t = await sequelize.transaction();
-                try {
-                    const prima = { ...payment.get({ plain: true }) };
-                    await payment.update({
-                        payment_items: paymentItems,
-                        quote: quoteStr,
-                        importo: totalImporto,
-                        ...(allTypes ? { quote_types: allTypes } : {}),
-                        modificato_da: req.user?.username || null,
-                    }, { transaction: t });
-                    await registraModifica({ prima, dopo: payment.get({ plain: true }), user: req.user, origine: 'import', transaction: t });
-                    await t.commit();
-                } catch (e) {
-                    if (!t.finished) await t.rollback();
-                    throw e;
+                // ── Ricevuta esistente: sostituisce le voci
+                if (payment) {
+                    if (!anteprima) {
+                        await sequelize.transaction(async (t) => {
+                            const prima = { ...payment.get({ plain: true }) };
+                            await payment.update({
+                                payment_items: validRows.map(r => ({
+                                    importo: Number(r.importo),
+                                    product_id: r.product_id || null,
+                                    quote_types: r.quote_types || null,
+                                })),
+                                quote: validRows.map(r => r.quota).join(', '),
+                                importo: totale,
+                                ...(allTypes ? { quote_types: allTypes } : {}),
+                                modificato_da: req.user?.username || null,
+                            }, { transaction: t });
+                            await registraModifica({ prima, dopo: payment.get({ plain: true }), user: req.user, origine: 'import', transaction: t });
+                        });
+                    }
+                    results.updated.push(numero_ricevuta);
+                    results.esiti.push({ numero_ricevuta, esito: 'aggiornata' });
+                    continue;
                 }
 
-                results.updated.push(numero_ricevuta);
+                if (!creaMancanti) {
+                    results.notFound.push(numero_ricevuta);
+                    results.esiti.push({ numero_ricevuta, esito: 'non_trovata' });
+                    continue;
+                }
+
+                // ── Ricevuta mancante: la crea con il numero e la data del file
+                const { tipo, dataInizio } = societaTipo;
+                const nuova = controllaNuovaRicevuta(numero_ricevuta, validRows,
+                    (n, data) => formatNumeroRicevuta(n, tipo, dataInizio, data));
+                if (nuova.errore) { errore(numero_ricevuta, nuova.errore); continue; }
+
+                const trovati = soci.get(normalizzaNome(nuova.intestatario)) || [];
+                const socio = trovati.length === 1 ? trovati[0] : null;
+                const avviso = trovati.length > 1 ? 'più soci con questo nome: ricevuta non collegata'
+                    : !socio ? 'nessun socio con questo nome: ricevuta non collegata' : null;
+
+                if (socio && hasQuotaAssociativa(allTypes)) {
+                    const chiave = `${socio.id}:${deriveTargetAnnoDaData(nuova.data, tipo, dataInizio)}`;
+                    const esistente = await findQuotaAssociativaPagata({
+                        societa_id, socio_id: socio.id, codice_fiscale: socio.codice_fiscale,
+                        data_pagamento: nuova.data, societaTipo,
+                    });
+                    const altra = esistente ? (esistente.numero_ricevuta || `#${esistente.id}`) : quoteInAnteprima.get(chiave);
+                    if (altra) {
+                        errore(numero_ricevuta, `quota associativa già pagata per questo anno (ricevuta n. ${altra})`);
+                        continue;
+                    }
+                    if (anteprima) quoteInAnteprima.set(chiave, numero_ricevuta);
+                }
+
+                if (!anteprima) {
+                    const creata = await sequelize.transaction(async (t) => {
+                        // Due import contemporanei della stessa società non creano doppioni
+                        await sequelize.query('SELECT pg_advisory_xact_lock(:ns, :id)', {
+                            replacements: { ns: 7301, id: Number(societa_id) }, transaction: t,
+                        });
+                        if (await Payment.findOne({ where: { societa_id, numero_ricevuta }, transaction: t })) return false;
+                        const principale = validRows.find(r => r.quote_types === 'subscription')
+                            || validRows.find(r => r.quote_types === 'tesseramento') || validRows[0];
+                        const p = await Payment.create({
+                            societa_id,
+                            intestatario: nuova.intestatario,
+                            socio_id: socio?.id || null,
+                            codice_fiscale: socio?.codice_fiscale || null,
+                            partita_iva: socio?.partita_iva || null,
+                            data_pagamento: nuova.data,
+                            data_ricevuta: nuova.data,
+                            numero_ricevuta,
+                            progressivo_stagione: nuova.numero,
+                            modalita_pagamento,
+                            conto_destinazione,
+                            importo: totale,
+                            // ' + ' è il separatore letto dalla stampa; `quote` sulla voce
+                            // serve alle voci senza prodotto abbinato
+                            quote: validRows.map(r => r.quota).join(' + '),
+                            quote_types: allTypes || null,
+                            product_id: principale.product_id || null,
+                            payment_items: validRows.map(r => ({
+                                importo: Number(r.importo),
+                                product_id: r.product_id || null,
+                                quote_types: r.quote_types || null,
+                                quote: r.quota || null,
+                            })),
+                            tipo_documento: 'pagamento',
+                            stato_pagamento: '1. VALIDO CON RICEVUTA',
+                            utente_id: req.user?.id || null,
+                            utente_nome: req.user?.username || req.user?.email || null,
+                        }, { transaction: t });
+                        await registraEvento({
+                            p: { ...p.get({ plain: true }) }, tipo: 'import',
+                            descrizione: `Creata da file ${riferimento(p)} del ${dataIt(nuova.data)} (${euro(totale)})`,
+                            user: req.user, origine: 'import', transaction: t,
+                        });
+                        return true;
+                    });
+                    if (!creata) { errore(numero_ricevuta, 'ricevuta creata nel frattempo da un altro import'); continue; }
+                }
+                results.created.push(numero_ricevuta);
+                results.esiti.push({
+                    numero_ricevuta, esito: 'creata',
+                    socio: socio ? (socio.ragione_sociale || `${socio.cognome || ''} ${socio.nome || ''}`.trim()) : null,
+                    avviso,
+                });
             } catch (e) {
-                results.errors.push({ numero_ricevuta, error: e.message });
+                console.error(`importVoci ${numero_ricevuta}:`, e.message);
+                errore(numero_ricevuta, e.message);
             }
         }
 
         res.json(results);
     } catch (err) {
         console.error(err);
-        res.status(500).json({ error: 'Errore durante l\'import delle voci' });
+        res.status(500).json({ error: 'Errore durante l\'import delle ricevute' });
     }
 };
 
