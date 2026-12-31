@@ -8,7 +8,7 @@ const pianificazione = require('../utils/automazioniPianificazione');
 const { sendEmail } = require('../utils/mailService');
 
 const PAYMENTS_SERVICE_URL = process.env.PAYMENTS_SERVICE_URL || 'http://payments_ms:3000';
-const INTERNAL_API_SECRET = process.env.INTERNAL_API_SECRET || 'internal_secret_change_me';
+const INTERNAL_API_SECRET = process.env.INTERNAL_API_SECRET;
 
 function formatDataIt(dateStr) {
   if (!dateStr) return '';

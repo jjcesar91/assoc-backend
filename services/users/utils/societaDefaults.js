@@ -8,7 +8,7 @@ const paymentsUrl = () => process.env.PAYMENTS_SERVICE_URL || 'http://payments_m
 function serviceAuthHeader() {
     const token = jwt.sign(
         { id: 0, role: 'superuser', service: 'users-service' },
-        process.env.JWT_SECRET || 'your_jwt_secret',
+        process.env.JWT_SECRET,
         { expiresIn: '60s' }
     );
     return `Bearer ${token}`;

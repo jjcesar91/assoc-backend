@@ -1,7 +1,7 @@
 const { Op } = require('sequelize');
 
 const usersUrl = () => process.env.USERS_SERVICE_URL || 'http://users_ms:3000';
-const internalHeaders = () => ({ 'x-internal-secret': process.env.INTERNAL_API_SECRET || 'internal_secret_change_me' });
+const internalHeaders = () => ({ 'x-internal-secret': process.env.INTERNAL_API_SECRET });
 
 // Stato delle licenze per società, con una piccola cache: il login e il refresh
 // non devono interrogare il servizio users a ogni richiesta.

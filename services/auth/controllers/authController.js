@@ -7,6 +7,9 @@ const {
 } = require('../utils/passwordReset');
 const { filtraSocietaAttive } = require('../utils/licenze');
 const { getLicenzaLimiti } = require('../utils/licenzaLimiti');
+const {
+    societaAmministrate, inAmbito, richiediSocieta, richiediUtente, richiediRuolo,
+} = require('../utils/ambitoAdmin');
 
 // Password per persona: la stessa email ha una riga per ogni società in cui
 // lavora (gestionale). Quando la persona cambia o reimposta la password, l'hash
@@ -64,19 +67,35 @@ const isSocioRole = (role) => role === 'socio';
 // Niente ILIKE: "_" e "%" negli indirizzi verrebbero interpretati come jolly.
 const emailWhere = (email) => sequelize.where(sequelize.fn('lower', sequelize.col('email')), String(email || '').trim().toLowerCase());
 
-const getSocietaIdsForEmail = async (email, isSocio = null) => {
-    if (!email) return [];
+// Società a cui la sessione può accedere. La sola email uguale NON basta: un admin
+// può creare (o rinominare) un utente con l'email di un'altra persona. Valgono:
+//  - le società già verificate al login (firmate nel token);
+//  - le righe con lo stesso hash di password, cioè quelle collegate dal sistema
+//    (propagazione password, nuove società della licenza).
+// Una sessione impersonata resta sulle società decise all'impersonificazione.
+const getSocietaIdsSessione = async (user, claims) => {
+    const verificate = new Set((Array.isArray(claims?.societaIds) ? claims.societaIds : []).filter(Number.isInteger));
+    if (user.societaId != null && !claims?.impersonato_da) verificate.add(user.societaId);
     const rows = await User.findAll({
-        where: emailWhere(email),
-        attributes: ['societaId', 'role'],
+        where: emailWhere(user.email),
+        attributes: ['societaId', 'role', 'password', 'attivo'],
     });
-    const filtered = isSocio === null
-        ? rows
-        : rows.filter(r => isSocioRole(r.role) === isSocio);
-    return [...new Set(filtered.map(r => r.societaId).filter(id => id != null))];
+    return [...new Set(rows
+        .filter(r => r.societaId != null && r.attivo !== false && isSocioRole(r.role) === isSocioRole(user.role))
+        .filter(r => verificate.has(r.societaId) || (!claims?.impersonato_da && r.password === user.password))
+        .map(r => r.societaId))];
 };
 
-const generateTokens = (user, societaIds = null) => {
+const ambitoDi = (req) => societaAmministrate(User, req.user, emailWhere);
+
+// Cambio email da parte di un non-superuser: l'indirizzo non è verificato, quindi
+// non può essere quello di un account esistente in un'altra società.
+const emailUsataAltrove = async (email, userId) => !!(await User.findOne({
+    where: { [Op.and]: [emailWhere(email), { id: { [Op.ne]: userId } }] }, attributes: ['id'],
+}));
+const stessaEmail = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
+const generateTokens = (user, societaIds = null, extraClaims = {}) => {
     const ids = Array.isArray(societaIds)
         ? societaIds
         : (user.societaId != null ? [user.societaId] : []);
@@ -88,28 +107,17 @@ const generateTokens = (user, societaIds = null) => {
             socio_ref_id: user.socio_ref_id || null,
             societaId: user.societaId || null,   // società attiva
             societaIds: ids,                       // società consentite (tendina)
+            ...extraClaims,
         },
-        process.env.JWT_SECRET || 'your_jwt_secret',
+        process.env.JWT_SECRET,
         { expiresIn: '15m' }
     );
     const refreshToken = jwt.sign(
-        { id: user.id },
-        process.env.JWT_REFRESH_SECRET || 'your_refresh_secret',
+        { id: user.id, societaIds: ids },
+        process.env.JWT_REFRESH_SECRET,
         { expiresIn: '7d' }
     );
     return { accessToken, refreshToken };
-};
-
-exports.register = async (req, res) => {
-    try {
-        const { email, password } = req.body;
-        validatePasswordOrThrow(password);
-        const user = await User.create({ email, password });
-        const tokens = generateTokens(user);
-        res.json({ user: { id: user.id, email: user.email }, ...tokens });
-    } catch (error) {
-        res.status(400).json({ error: formatErrorMessage(error) });
-    }
 };
 
 exports.login = async (req, res) => {
@@ -200,18 +208,18 @@ exports.refreshToken = async (req, res) => {
     const { token } = req.body;
     if (!token) return res.sendStatus(401);
 
-    jwt.verify(token, process.env.JWT_REFRESH_SECRET || 'your_refresh_secret', async (err, decoded) => {
+    jwt.verify(token, process.env.JWT_REFRESH_SECRET, async (err, decoded) => {
         if (err) return res.sendStatus(403);
         
         const user = await User.findByPk(decoded.id);
-        if (!user) return res.sendStatus(403);
+        if (!user || user.attivo === false) return res.sendStatus(403);
         // Sessioni revocate (es. password reimpostata via link): il refresh token
         // emesso prima della revoca non vale più.
         if (user.sessions_revoked_at && decoded.iat * 1000 < new Date(user.sessions_revoked_at).getTime()) {
             return res.sendStatus(403);
         }
 
-        let societaIds = await getSocietaIdsForEmail(user.email, isSocioRole(user.role));
+        let societaIds = await getSocietaIdsSessione(user, decoded);
         if (!isSocioRole(user.role)) {
             // Licenza della società attiva non più attiva: niente rinnovo, si torna al login
             const { consentite } = await filtraSocietaAttive(societaIds, { failOpen: true });
@@ -231,7 +239,7 @@ exports.me = async (req, res) => {
         if (!user) return res.sendStatus(404);
         // Espone l'elenco delle società consentite (per la tendina di cambio società),
         // confinato al mondo della sessione corrente (Area Soci vs gestionale).
-        let societaIds = await getSocietaIdsForEmail(user.email, isSocioRole(user.role));
+        let societaIds = await getSocietaIdsSessione(user, req.user);
         if (!isSocioRole(user.role)) {
             societaIds = (await filtraSocietaAttive(societaIds, { failOpen: true })).consentite;
         }
@@ -251,7 +259,9 @@ exports.switchSocieta = async (req, res) => {
         }
         // Restiamo nello stesso mondo (Area Soci vs gestionale) della sessione corrente.
         const isSocio = isSocioRole(req.user.role);
-        let societaIds = await getSocietaIdsForEmail(req.user.email, isSocio);
+        const corrente = await User.findByPk(req.user.id);
+        if (!corrente || corrente.attivo === false) return res.sendStatus(403);
+        let societaIds = await getSocietaIdsSessione(corrente, req.user);
         if (!isSocio) {
             const esito = await filtraSocietaAttive(societaIds, { failOpen: true });
             if (esito.bloccate[targetSocietaId]) {
@@ -265,15 +275,17 @@ exports.switchSocieta = async (req, res) => {
         const target = await User.findOne({
             where: {
                 [Op.and]: [
-                    emailWhere(req.user.email),
-                    { societaId: targetSocietaId },
+                    emailWhere(corrente.email),
+                    { societaId: targetSocietaId, attivo: { [Op.not]: false } },
                     { role: isSocio ? 'socio' : { [Op.ne]: 'socio' } },
                 ],
             },
         });
         if (!target) return res.status(404).json({ error: 'Utente non trovato per la società scelta' });
 
-        const tokens = generateTokens(target, societaIds);
+        const tokens = generateTokens(target, societaIds, req.user.impersonato_da ? { impersonato_da: req.user.impersonato_da } : {});
+        // Come all'impersonificazione: nessun refresh token, che perderebbe il marcatore
+        if (req.user.impersonato_da) delete tokens.refreshToken;
         res.json({
             user: { id: target.id, email: target.email, role: target.role, societaId: target.societaId, societaIds },
             ...tokens,
@@ -297,6 +309,9 @@ exports.updateProfile = async (req, res) => {
                 where: { email, societaId: user.societaId, id: { [Op.ne]: user.id } },
             });
             if (exists) return res.status(400).json({ error: 'Email già in uso in questa società' });
+            if (!stessaEmail(email, user.email) && await emailUsataAltrove(email, user.id)) {
+                return res.status(400).json({ error: 'Email già in uso: per usarla contatta l\'assistenza.' });
+            }
         }
 
         user.nome = nome || user.nome;
@@ -417,6 +432,7 @@ exports.adminListUsers = async (req, res) => {
             return res.status(400).json({ error: 'societaId è obbligatorio' });
         }
         const parsedSocietaId = parseInt(societaId, 10);
+        richiediSocieta(await ambitoDi(req), parsedSocietaId);
 
         // Recupera gli id dei soci di questa società per includere anche gli utenti
         // soci legacy creati senza societaId
@@ -444,7 +460,7 @@ exports.adminListUsers = async (req, res) => {
         });
         res.json(users);
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.status || 500).json({ error: error.message });
     }
 };
 
@@ -462,6 +478,9 @@ exports.adminCreateUser = async (req, res) => {
         if (effectiveRole !== 'superuser' && !effectiveSocietaId) {
             return res.status(400).json({ error: 'societaId è obbligatorio per utenti non-superuser' });
         }
+        const ambito = await ambitoDi(req);
+        richiediRuolo(ambito, effectiveRole);
+        richiediSocieta(ambito, effectiveSocietaId);
         validatePasswordOrThrow(password);
         // Piano senza creazione utenti: resta solo l'amministratore della licenza
         if (req.user?.role !== 'superuser' && effectiveSocietaId) {
@@ -477,7 +496,7 @@ exports.adminCreateUser = async (req, res) => {
         const { password: _, ...safe } = user.toJSON();
         res.status(201).json(safe);
     } catch (error) {
-        res.status(400).json({ error: formatErrorMessage(error) });
+        res.status(error.status || 400).json({ error: formatErrorMessage(error) });
     }
 };
 
@@ -492,6 +511,13 @@ exports.adminUpdateUser = async (req, res) => {
         const targetSocietaId = societaId !== undefined
             ? (societaId ? parseInt(societaId, 10) : null)
             : user.societaId;
+        const ambito = await ambitoDi(req);
+        richiediUtente(ambito, user);
+        richiediSocieta(ambito, targetSocietaId);
+        if (role !== undefined) richiediRuolo(ambito, role, user.role);
+        if (ambito !== null && email && !stessaEmail(email, user.email) && await emailUsataAltrove(email, user.id)) {
+            return res.status(400).json({ error: 'Email già in uso da un altro account' });
+        }
         if (email && email !== user.email) {
             const dup = await User.findOne({
                 where: { email, societaId: targetSocietaId, id: { [Op.ne]: user.id } },
@@ -512,7 +538,7 @@ exports.adminUpdateUser = async (req, res) => {
         const { password: _, ...safe } = user.toJSON();
         res.json(safe);
     } catch (error) {
-        res.status(400).json({ error: formatErrorMessage(error) });
+        res.status(error.status || 400).json({ error: formatErrorMessage(error) });
     }
 };
 
@@ -520,23 +546,25 @@ exports.adminToggleAttivo = async (req, res) => {
     try {
         const user = await User.findByPk(req.params.id);
         if (!user) return res.sendStatus(404);
+        richiediUtente(await ambitoDi(req), user);
         user.attivo = !user.attivo;
         await user.save();
         const { password: _, ...safe } = user.toJSON();
         res.json(safe);
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.status || 500).json({ error: error.message });
     }
 };
 
 // Preferenze di comunicazione (per tipo di notifica) di un admin
 exports.adminGetComunicazioni = async (req, res) => {
     try {
-        const user = await User.findByPk(req.params.id, { attributes: ['id', 'email', 'role', 'comunicazioni_preferenze'] });
+        const user = await User.findByPk(req.params.id, { attributes: ['id', 'email', 'role', 'societaId', 'comunicazioni_preferenze'] });
         if (!user) return res.sendStatus(404);
+        richiediUtente(await ambitoDi(req), user);
         res.json({ comunicazioni: user.comunicazioni_preferenze });
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.status || 500).json({ error: error.message });
     }
 };
 
@@ -544,6 +572,7 @@ exports.adminSetComunicazioni = async (req, res) => {
     try {
         const user = await User.findByPk(req.params.id);
         if (!user) return res.sendStatus(404);
+        richiediUtente(await ambitoDi(req), user);
         if (user.role !== 'admin') {
             return res.status(400).json({ error: 'Configurabile solo per utenti Amministratore' });
         }
@@ -555,7 +584,7 @@ exports.adminSetComunicazioni = async (req, res) => {
         await user.save();
         res.json({ comunicazioni: user.comunicazioni_preferenze });
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.status || 500).json({ error: error.message });
     }
 };
 
@@ -563,10 +592,11 @@ exports.adminDeleteUser = async (req, res) => {
     try {
         const user = await User.findByPk(req.params.id);
         if (!user) return res.sendStatus(404);
+        richiediUtente(await ambitoDi(req), user);
         await user.destroy();
         res.json({ message: 'Utente eliminato' });
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.status || 500).json({ error: error.message });
     }
 };
 
@@ -578,13 +608,21 @@ exports.adminImpersonate = async (req, res) => {
         }
         const target = await User.findByPk(req.params.id);
         if (!target) return res.sendStatus(404);
-        const { accessToken } = generateTokens(target);
+        const ambito = await ambitoDi(req);
+        richiediUtente(ambito, target);
+        if (target.role === 'superuser') return res.status(403).json({ error: 'Non è possibile impersonare un superuser' });
+        // Società visibili nella sessione impersonata: per un admin solo quelle che amministra
+        const righe = await User.findAll({ where: emailWhere(target.email), attributes: ['societaId', 'role', 'attivo'] });
+        const societaIds = [...new Set(righe
+            .filter(r => r.societaId != null && r.attivo !== false && isSocioRole(r.role) === isSocioRole(target.role) && inAmbito(ambito, r.societaId))
+            .map(r => r.societaId))];
+        const { accessToken } = generateTokens(target, societaIds, { impersonato_da: req.user.impersonato_da || req.user.id });
         res.json({
             accessToken,
             user: { id: target.id, email: target.email, role: target.role }
         });
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.status || 500).json({ error: error.message });
     }
 };
 
@@ -592,11 +630,12 @@ exports.adminImpersonate = async (req, res) => {
 
 exports.adminGetUserFeatures = async (req, res) => {
     try {
-        const user = await User.findByPk(req.params.id, { attributes: ['id', 'email', 'features'] });
+        const user = await User.findByPk(req.params.id, { attributes: ['id', 'email', 'role', 'societaId', 'features'] });
         if (!user) return res.sendStatus(404);
+        richiediUtente(await ambitoDi(req), user);
         res.json({ features: user.features });
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.status || 500).json({ error: error.message });
     }
 };
 
@@ -604,13 +643,14 @@ exports.adminSetUserFeatures = async (req, res) => {
     try {
         const user = await User.findByPk(req.params.id);
         if (!user) return res.sendStatus(404);
+        richiediUtente(await ambitoDi(req), user);
         // features: null (tutto abilitato) oppure array di id voci menu
         const { features } = req.body;
         user.features = Array.isArray(features) ? features : null;
         await user.save();
         res.json({ features: user.features });
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.status || 500).json({ error: error.message });
     }
 };
 
@@ -659,7 +699,7 @@ exports.getSocioAccessStatus = async (req, res) => {
             entries: rows.map(u => ({ user_id: u.id, societaId: u.societaId, socio_ref_id: u.socio_ref_id })),
         });
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.status || 500).json({ error: error.message });
     }
 };
 
@@ -686,6 +726,11 @@ exports.createSocioAccess = async (req, res) => {
             return res.status(400).json({ error: 'email e almeno un socio sono obbligatori' });
         }
 
+        const ambito = await ambitoDi(req);
+        if (!targets.some(t => inAmbito(ambito, t.societaId != null ? parseInt(t.societaId, 10) : null))) {
+            return res.status(403).json({ error: 'Operazione non consentita per questa società' });
+        }
+
         // Righe socio già esistenti per questa mail → account condiviso già attivo.
         const existingSocioUsers = await User.findAll({ where: { email, role: 'socio' } });
 
@@ -707,6 +752,12 @@ exports.createSocioAccess = async (req, res) => {
         for (const t of targets) {
             const tSocietaId = t.societaId != null ? parseInt(t.societaId, 10) : null;
             const tRefId = parseInt(t.socio_ref_id, 10);
+            // Il client manda i soci di ogni società con questa email: un admin crea
+            // accessi solo nelle proprie, le altre vengono saltate.
+            if (!inAmbito(ambito, tSocietaId)) {
+                entries.push({ socio_ref_id: tRefId, societaId: tSocietaId, user_id: null, skipped: true });
+                continue;
+            }
 
             // Vincolo unico (email, societaId): al più una riga per società.
             const existing = await User.findOne({ where: { email, societaId: tSocietaId } });
@@ -750,7 +801,7 @@ exports.createSocioAccess = async (req, res) => {
             entries,
         });
     } catch (error) {
-        res.status(400).json({ error: formatErrorMessage(error) });
+        res.status(error.status || 400).json({ error: formatErrorMessage(error) });
     }
 };
 
@@ -761,11 +812,12 @@ exports.deleteSocioAccess = async (req, res) => {
         const socio_ref_id = parseInt(req.params.socio_ref_id, 10);
         const user = await User.findOne({ where: { socio_ref_id, role: 'socio' } });
         if (!user) return res.status(404).json({ error: 'Nessun accesso trovato per questo socio' });
+        richiediUtente(await ambitoDi(req), user);
 
         const destroyed = await User.destroy({ where: { email: user.email, role: 'socio' } });
         res.json({ message: 'Accesso frontend rimosso', removed: destroyed });
     } catch (error) {
-        res.status(400).json({ error: formatErrorMessage(error) });
+        res.status(error.status || 400).json({ error: formatErrorMessage(error) });
     }
 };
 
@@ -775,6 +827,7 @@ exports.resetSocioPassword = async (req, res) => {
         const socio_ref_id = parseInt(req.params.socio_ref_id, 10);
         const user = await User.findOne({ where: { socio_ref_id, role: 'socio' } });
         if (!user) return res.status(404).json({ error: 'Nessun accesso trovato per questo socio' });
+        richiediUtente(await ambitoDi(req), user);
 
         const plainPassword = generateRandomPassword();
         const rows = await User.findAll({ where: { email: user.email, role: 'socio' } });
@@ -785,7 +838,7 @@ exports.resetSocioPassword = async (req, res) => {
 
         res.json({ password_plain: plainPassword });
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(error.status || 500).json({ error: error.message });
     }
 };
 
@@ -1110,7 +1163,7 @@ async function inviaBenvenutoSePrimoAccesso({ email, licenzaId, nome }, origin) 
         const usersUrl = process.env.USERS_SERVICE_URL || 'http://users_ms:3000';
         const r = await fetch(`${usersUrl}/api/internal/email/benvenuto`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-internal-secret': process.env.INTERNAL_API_SECRET || 'internal_secret_change_me' },
+            headers: { 'Content-Type': 'application/json', 'x-internal-secret': process.env.INTERNAL_API_SECRET },
             body: JSON.stringify({ licenzaId, email, nome, origin }),
         });
         if (!r.ok) throw new Error(`users-service ha risposto ${r.status}`);

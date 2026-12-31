@@ -11,7 +11,7 @@ const MIN_AGE_MS = 3 * 1000;
 const MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
 const key = () => crypto.createHash('sha256')
-    .update(`registrazione-csrf:${process.env.JWT_SECRET || 'your_jwt_secret'}`)
+    .update(`registrazione-csrf:${process.env.JWT_SECRET}`)
     .digest();
 
 const sign = (payload) => crypto.createHmac('sha256', key()).update(payload).digest('base64url');

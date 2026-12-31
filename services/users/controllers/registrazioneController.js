@@ -10,7 +10,7 @@ const { Societa, Licenza, sequelize } = models;
 const authUrl = () => process.env.AUTH_SERVICE_URL || 'http://auth_ms:3000';
 const internalHeaders = () => ({
     'Content-Type': 'application/json',
-    'x-internal-secret': process.env.INTERNAL_API_SECRET || 'internal_secret_change_me',
+    'x-internal-secret': process.env.INTERNAL_API_SECRET,
 });
 
 // Anti-abuso: limiti di invio per IP, per email e complessivo (finestra di un'ora).

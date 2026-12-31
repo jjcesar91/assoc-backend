@@ -11,7 +11,7 @@
 const { PaymentModifica } = require('../models');
 
 const usersUrl = () => process.env.USERS_SERVICE_URL || 'http://users_ms:3000';
-const internalSecret = () => process.env.INTERNAL_API_SECRET || 'internal_secret_change_me';
+const internalSecret = () => process.env.INTERNAL_API_SECRET;
 
 const ORIGINI = ['dettaglio_ricevuta', 'prima_nota', 'scadenziario', 'ricevute', 'scheda_socio', 'area_soci', 'import', 'ricevute_telematiche'];
 

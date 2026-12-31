@@ -9,7 +9,7 @@ const { inviaEmail, valoriLicenza, appUrl } = require('./emailTemplates');
 const authUrl = () => process.env.AUTH_SERVICE_URL || 'http://auth_ms:3000';
 const internalHeaders = () => ({
     'Content-Type': 'application/json',
-    'x-internal-secret': process.env.INTERNAL_API_SECRET || 'internal_secret_change_me',
+    'x-internal-secret': process.env.INTERNAL_API_SECRET,
 });
 
 // Genera i link (servizio auth) e invia un'email a ogni amministratore della licenza.

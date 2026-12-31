@@ -13,7 +13,7 @@ async function getLicenzaLimiti(societaId) {
     if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.ctx;
     try {
         const res = await fetch(`${usersUrl()}/api/internal/licenza-limiti?societaId=${id}`, {
-            headers: { 'x-internal-secret': process.env.INTERNAL_API_SECRET || 'internal_secret_change_me' },
+            headers: { 'x-internal-secret': process.env.INTERNAL_API_SECRET },
         });
         if (!res.ok) throw new Error(`users-service ha risposto ${res.status}`);
         const ctx = await res.json();

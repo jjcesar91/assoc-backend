@@ -16,7 +16,6 @@ router.post('/internal/registrazione-admin/verifica', requireInternal, authContr
 router.post('/internal/registrazione-admin', requireInternal, authController.internalRegistrazioneAdmin);
 router.post('/internal/licenze/:licenzaId/link-attivazione', requireInternal, authController.internalLinkAttivazione);
 
-router.post('/register', authController.register);
 router.post('/login', authController.login);
 router.post('/refresh-token', authController.refreshToken);
 // Impostazione password tramite link monouso (pubblico: il token è nel body)

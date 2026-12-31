@@ -36,7 +36,7 @@ services:
       - DB_PASSWORD=postgres
       - DB_NAME=template_db
       - SERVICE_NAME=template-service
-      - JWT_SECRET=super_secret_key_change_me
+      - JWT_SECRET=${JWT_SECRET:?manca in docker/.env}
     ports:
       - "${MS_PORT_PREFIX:-400}1:3000" # Host:Container
       - "${DEBUG_PORT_PREFIX:-102}29:9229" # Debug port
@@ -77,10 +77,10 @@ services:
       - DB_PASSWORD=postgres
       - DB_NAME=auth_db
       - SERVICE_NAME=auth-service
-      - JWT_SECRET=super_secret_key_change_me
-      - JWT_REFRESH_SECRET=super_secret_refresh_key_change_me
-      - INTERNAL_API_SECRET=internal_secret_change_me
-      - WP_SSO_SECRET=wp_sso_secret_change_me
+      - JWT_SECRET=${JWT_SECRET:?manca in docker/.env}
+      - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?manca in docker/.env}
+      - INTERNAL_API_SECRET=${INTERNAL_API_SECRET:?manca in docker/.env}
+      - WP_SSO_SECRET=${WP_SSO_SECRET:-}
       - WP_BASE_URL=https://dominio.com
     ports:
       - "${MS_PORT_PREFIX:-400}2:3000"
@@ -121,13 +121,13 @@ services:
       - DB_PASSWORD=postgres
       - DB_NAME=users_db
       - SERVICE_NAME=users-service
-      - JWT_SECRET=super_secret_key_change_me
-      - INTERNAL_API_SECRET=internal_secret_change_me
+      - JWT_SECRET=${JWT_SECRET:?manca in docker/.env}
+      - INTERNAL_API_SECRET=${INTERNAL_API_SECRET:?manca in docker/.env}
       - SMTP_HOST=mail.webassociazioni.it
       - SMTP_PORT=465
       - SMTP_SECURE=true
       - SMTP_USER=noreply
-      - SMTP_PASSWORD=Plmjyrdx2026@
+      - SMTP_PASSWORD=${SMTP_PASSWORD:?manca in docker/.env}
       - SMTP_FROM_EMAIL=noreplysmtp@webassociazioni.it
       - SMTP_FROM_NAME=WebAssociazioni
     ports:
@@ -170,7 +170,7 @@ services:
       - DB_PASSWORD=postgres
       - DB_NAME=documents_db
       - SERVICE_NAME=documents-service
-      - JWT_SECRET=super_secret_key_change_me
+      - JWT_SECRET=${JWT_SECRET:?manca in docker/.env}
     ports:
       - "${MS_PORT_PREFIX:-400}4:3000"
       - "${DEBUG_PORT_PREFIX:-102}32:9229"
@@ -210,7 +210,7 @@ services:
       - DB_PASSWORD=postgres
       - DB_NAME=products_db
       - SERVICE_NAME=products-service
-      - JWT_SECRET=super_secret_key_change_me
+      - JWT_SECRET=${JWT_SECRET:?manca in docker/.env}
     ports:
       - "${MS_PORT_PREFIX:-400}5:3000"
       - "${DEBUG_PORT_PREFIX:-102}33:9229"
@@ -250,8 +250,8 @@ services:
       - DB_PASSWORD=postgres
       - DB_NAME=payments_db
       - SERVICE_NAME=payments-service
-      - JWT_SECRET=super_secret_key_change_me
-      - INTERNAL_API_SECRET=internal_secret_change_me
+      - JWT_SECRET=${JWT_SECRET:?manca in docker/.env}
+      - INTERNAL_API_SECRET=${INTERNAL_API_SECRET:?manca in docker/.env}
       - USERS_SERVICE_URL=http://users_ms:3000
       - PRODUCTS_SERVICE_URL=http://products_ms:3000
     ports:
@@ -294,7 +294,7 @@ services:
       - DB_PASSWORD=postgres
       - DB_NAME=activities_db
       - SERVICE_NAME=activities-service
-      - JWT_SECRET=super_secret_key_change_me
+      - JWT_SECRET=${JWT_SECRET:?manca in docker/.env}
     ports:
       - "${MS_PORT_PREFIX:-400}7:3000"
       - "${DEBUG_PORT_PREFIX:-102}35:9229"

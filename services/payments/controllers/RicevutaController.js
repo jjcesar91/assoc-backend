@@ -269,7 +269,7 @@ async function doUpload(req, res, { allowReplace }) {
 // l'email. Chiamata interna protetta da secret condiviso.
 async function notifyRicevutaUploaded(payment, { sostituzione = false } = {}) {
   const usersUrl = process.env.USERS_SERVICE_URL || 'http://users_ms:3000';
-  const secret = process.env.INTERNAL_API_SECRET || 'internal_secret_change_me';
+  const secret = process.env.INTERNAL_API_SECRET;
 
   const body = {
     societa_id: payment.societa_id,

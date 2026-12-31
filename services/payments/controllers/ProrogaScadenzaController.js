@@ -20,7 +20,7 @@ const MOTIVO_MAX = 500;
 
 const usersUrl = () => process.env.USERS_SERVICE_URL || 'http://users_ms:3000';
 const productsUrl = () => process.env.PRODUCTS_SERVICE_URL || 'http://products_ms:3000';
-const internalSecret = () => process.env.INTERNAL_API_SECRET || 'internal_secret_change_me';
+const internalSecret = () => process.env.INTERNAL_API_SECRET;
 
 const dataValida = (s) => DATA_RE.test(s) && !isNaN(new Date(`${s}T00:00:00Z`).getTime())
     && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;

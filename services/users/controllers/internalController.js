@@ -27,7 +27,7 @@ function esc(s) {
 // disattivata nelle preferenze vengono esclusi dai destinatari.
 async function fetchAdminEmails(societaId, tipo) {
     const authUrl = process.env.AUTH_SERVICE_URL || 'http://auth_ms:3000';
-    const secret = process.env.INTERNAL_API_SECRET || 'internal_secret_change_me';
+    const secret = process.env.INTERNAL_API_SECRET;
     const tipoQs = tipo ? `&tipo=${encodeURIComponent(tipo)}` : '';
     const res = await fetch(`${authUrl}/api/internal/admin-emails?societaId=${encodeURIComponent(societaId)}${tipoQs}`, {
         headers: { 'x-internal-secret': secret },
